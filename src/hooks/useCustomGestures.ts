@@ -6,9 +6,22 @@ export interface CustomGesture {
   id: string;
   name: string;
   emoji: string;
-  /** Pose descriptors (63 numbers each), plus the recording session each came from. */
-  samples: { f: number[]; s: number }[];
+  /**
+   * Pose descriptors (63 numbers each), the recording session each came from, and the
+   * built-in gesture MediaPipe saw in that frame (missing in data from older versions).
+   */
+  samples: { f: number[]; s: number; b?: string }[];
 }
+
+/** Built-in labels need this many recorded frames before they are used. */
+export const MIN_LABELED = 10;
+/**
+ * If MediaPipe sees a built-in gesture in fewer than this share of a taught gesture's
+ * frames, a confident built-in reading wins over a match with that taught gesture.
+ */
+const BUILT_IN_OVERRIDE_SHARE = 0.2;
+
+export const EXPORT_FORMAT = "gesture-play/gestures";
 
 export const STORAGE_KEY = "gesture-play.custom-gestures.v1";
 export const SAMPLES_PER_RECORDING = 30;
@@ -20,17 +33,59 @@ export type RecordingState =
   | { phase: "get-ready"; gestureId: string; secondsLeft: number }
   | { phase: "recording"; gestureId: string; captured: number };
 
+/** Keep only well-formed gestures (from storage or an imported file). */
+function sanitize(list: unknown): CustomGesture[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (g): g is CustomGesture =>
+      !!g &&
+      typeof g.id === "string" &&
+      typeof g.name === "string" &&
+      g.name.trim().length > 0 &&
+      typeof g.emoji === "string" &&
+      Array.isArray(g.samples) &&
+      g.samples.every(
+        (x: { f?: unknown; s?: unknown; b?: unknown }) =>
+          Array.isArray(x?.f) &&
+          x.f.length === FEATURE_LENGTH &&
+          x.f.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+          typeof x.s === "number" &&
+          (x.b === undefined || typeof x.b === "string"),
+      ),
+  );
+}
+
 function load(): CustomGesture[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as CustomGesture[];
-    return parsed.filter(
-      (g) => g && typeof g.name === "string" && Array.isArray(g.samples) && g.samples.every((x) => x.f?.length === FEATURE_LENGTH),
-    );
+    return raw ? sanitize(JSON.parse(raw)) : [];
   } catch {
     return [];
   }
+}
+
+/** How often MediaPipe saw each built-in gesture while this gesture was recorded. */
+export function builtInShares(g: CustomGesture): { total: number; share: Record<string, number> } {
+  const counts: Record<string, number> = {};
+  let total = 0;
+  for (const x of g.samples) {
+    if (x.b === undefined) continue;
+    counts[x.b] = (counts[x.b] ?? 0) + 1;
+    total++;
+  }
+  const share: Record<string, number> = {};
+  for (const [k, n] of Object.entries(counts)) share[k] = n / total;
+  return { total, share };
+}
+
+/** The built-in gesture MediaPipe most often saw for this gesture (ignoring "None"). */
+export function lookalikeBuiltIn(g: CustomGesture): { gesture: string; share: number } | null {
+  const { total, share } = builtInShares(g);
+  if (total < MIN_LABELED) return null;
+  const best = Object.entries(share)
+    .filter(([k]) => k !== "None")
+    .sort((a, b) => b[1] - a[1])[0];
+  return best ? { gesture: best[0], share: best[1] } : null;
 }
 
 const round4 = (n: number) => Math.round(n * 1e4) / 1e4;
@@ -64,17 +119,61 @@ export function useCustomGestures() {
   const classifier = useMemo(() => (samples.length ? new KnnClassifier(samples) : null), [samples]);
   const evaluation = useMemo(() => evaluate(samples), [samples]);
 
-  /** Classify one hand's pose descriptor. Returns null when no custom gesture matches. */
+  const shares = useMemo(() => new Map(gestures.map((g) => [g.id, builtInShares(g)])), [gestures]);
+
+  /**
+   * Classify one hand's pose descriptor. Returns null when no custom gesture matches,
+   * or when MediaPipe sees a built-in gesture (builtIn) that the matched gesture
+   * almost never looked like while it was recorded: then the built-in one is right.
+   */
   const classify = useCallback(
-    (features: number[]): (Prediction & { id: string; name: string; emoji: string }) | null => {
+    (features: number[], builtIn = "None"): (Prediction & { id: string; name: string; emoji: string }) | null => {
       if (!classifier) return null;
       const p = classifier.predict(features);
       if (!p) return null;
       const g = gestures.find((x) => x.id === p.label);
-      return g ? { ...p, id: g.id, name: g.name, emoji: g.emoji } : null;
+      if (!g) return null;
+      const st = shares.get(g.id);
+      if (builtIn !== "None" && st && st.total >= MIN_LABELED && (st.share[builtIn] ?? 0) < BUILT_IN_OVERRIDE_SHARE) {
+        return null;
+      }
+      return { ...p, id: g.id, name: g.name, emoji: g.emoji };
     },
-    [classifier, gestures],
+    [classifier, gestures, shares],
   );
+
+  /** All gestures as a JSON file's text, to back them up or move them to another browser. */
+  const exportGestures = useCallback(
+    () => JSON.stringify({ format: EXPORT_FORMAT, version: 1, exportedAt: new Date().toISOString(), gestures }),
+    [gestures],
+  );
+
+  /**
+   * Add the gestures from an exported JSON file. A gesture with the same id or name
+   * as an existing one replaces it. Throws if the file has no valid gestures.
+   */
+  const importGestures = useCallback((text: string) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("That file is not valid JSON.");
+    }
+    const list = Array.isArray(parsed) ? parsed : (parsed as { gestures?: unknown })?.gestures;
+    const incoming = sanitize(list);
+    if (incoming.length === 0) throw new Error("No gestures found in that file.");
+    setGestures((gs) => {
+      const next = [...gs];
+      for (const g of incoming) {
+        const i = next.findIndex((x) => x.id === g.id || x.name.toLowerCase() === g.name.trim().toLowerCase());
+        const clean = { id: g.id, name: g.name.trim().slice(0, 20), emoji: g.emoji.trim() || "🤚", samples: g.samples };
+        if (i >= 0) next[i] = clean;
+        else next.push(clean);
+      }
+      return next;
+    });
+    return { imported: incoming.length };
+  }, []);
 
   const addGesture = useCallback((name: string, emoji: string) => {
     const id = `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -133,7 +232,7 @@ export function useCustomGestures() {
    * Feed the hands seen in the current video frame. While recording, one sample is
    * captured every SAMPLE_INTERVAL_MS, and only when exactly one hand is visible.
    */
-  const onHands = useCallback((hands: number[][], now: number) => {
+  const onHands = useCallback((hands: number[][], now: number, builtIns: string[] = []) => {
     const r = recordingRef.current;
     if (r.phase !== "recording" || hands.length !== 1) return;
     if (now - lastCaptureRef.current < SAMPLE_INTERVAL_MS) return;
@@ -143,7 +242,8 @@ export function useCustomGestures() {
       gs.map((g) => {
         if (g.id !== r.gestureId) return g;
         const session = r.captured === 0 ? Math.max(0, ...g.samples.map((x) => x.s + 1)) : Math.max(0, ...g.samples.map((x) => x.s));
-        return { ...g, samples: [...g.samples, { f: features, s: session }] };
+        const b = builtIns[0];
+        return { ...g, samples: [...g.samples, { f: features, s: session, ...(b ? { b } : {}) }] };
       }),
     );
     const captured = r.captured + 1;
@@ -158,6 +258,8 @@ export function useCustomGestures() {
     recording,
     evaluation,
     classify,
+    exportGestures,
+    importGestures,
     addGesture,
     updateGesture,
     deleteGesture,

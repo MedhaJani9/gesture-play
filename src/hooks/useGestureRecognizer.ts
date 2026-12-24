@@ -1,6 +1,7 @@
 import { useRef, useState, useCallback, useEffect } from "react";
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
 import { handFeatures } from "@/lib/handFeatures";
+import { createHistoryGate } from "@/lib/historyGate";
 
 export type GestureMode = "recognition" | "landmarks";
 
@@ -23,10 +24,16 @@ export interface GestureResult {
 }
 
 export interface RecognizerHooks {
-  /** Classify a hand's pose descriptor against the user's taught gestures. */
-  classify?: (features: number[]) => CustomMatch | null;
-  /** Receives the pose descriptors of all hands in each frame (used for recording). */
-  onHands?: (hands: number[][], now: number) => void;
+  /**
+   * Classify a hand's pose descriptor against the user's taught gestures. Also given
+   * the built-in gesture MediaPipe sees, so a confident built-in can win.
+   */
+  classify?: (features: number[], builtIn: string) => CustomMatch | null;
+  /**
+   * Receives the pose descriptors of all hands in each frame (used for recording),
+   * and the built-in gesture seen for each.
+   */
+  onHands?: (hands: number[][], now: number, builtIns: string[]) => void;
 }
 
 export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
@@ -42,8 +49,7 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<number>(0);
   const streamRef = useRef<MediaStream | null>(null);
-  const lastGestureRef = useRef<string>("");
-  const lastGestureTimeRef = useRef<number>(0);
+  const historyGateRef = useRef(createHistoryGate());
   // Refs so the running frame loop always sees the latest values
   const modeRef = useRef<GestureMode>(mode);
   modeRef.current = mode;
@@ -145,6 +151,7 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
 
     const gestures: GestureResult[] = [];
     const handFeatureList: number[][] = [];
+    const builtInList: string[] = [];
     const { classify, onHands } = hooksRef.current;
     if (results.gestures && results.gestures.length > 0) {
       for (let i = 0; i < results.gestures.length; i++) {
@@ -152,8 +159,11 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
         const handedness = results.handednesses?.[i]?.[0]?.displayName || "Unknown";
         const world = results.worldLandmarks?.[i];
         const features = world?.length === 21 ? handFeatures(world, handedness) : null;
-        if (features) handFeatureList.push(features);
-        const match = features && classify ? classify(features) : null;
+        if (features) {
+          handFeatureList.push(features);
+          builtInList.push(gesture.categoryName);
+        }
+        const match = features && classify ? classify(features, gesture.categoryName) : null;
         if (gesture.categoryName !== "None" || match) {
           gestures.push({
             gesture: gesture.categoryName,
@@ -165,19 +175,14 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
         }
       }
     }
-    onHands?.(handFeatureList, now);
+    onHands?.(handFeatureList, now, builtInList);
 
     setCurrentGestures(gestures);
 
-    // Add to history (debounce same gesture)
-    if (gestures.length > 0) {
-      const key = gestures.map((g) => g.custom?.id ?? g.gesture).join(",");
-      const timeSince = Date.now() - lastGestureTimeRef.current;
-      if (key !== lastGestureRef.current || timeSince > 1500) {
-        lastGestureRef.current = key;
-        lastGestureTimeRef.current = Date.now();
-        setHistory((prev) => [...gestures, ...prev].slice(0, 50));
-      }
+    // Add to history once a gesture has been held steady (skips passing shapes)
+    const key = gestures.map((g) => g.custom?.id ?? g.gesture).join(",");
+    if (historyGateRef.current(key, now)) {
+      setHistory((prev) => [...gestures, ...prev].slice(0, 50));
     }
 
     animFrameRef.current = requestAnimationFrame(detect);

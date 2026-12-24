@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { distance, handFeatures, type Point3 } from "./handFeatures";
 import { evaluate, KnnClassifier, type Sample } from "./knn";
 import { SAMPLES_PER_RECORDING, STORAGE_KEY, useCustomGestures } from "@/hooks/useCustomGestures";
+import { createHistoryGate } from "./historyGate";
 
 // ---------- synthetic hands ----------
 function rng(seed: number) {
@@ -210,9 +211,104 @@ describe("useCustomGestures", () => {
     expect(result.current.gestures[0]).toMatchObject({ name: "Spock", emoji: "🖖" });
   });
 
+  /** Teach a gesture, with MediaPipe reporting `builtIn` for every recorded frame. */
+  function teach(result: { current: ReturnType<typeof useCustomGestures> }, name: string, t: Point3[], builtIn?: string) {
+    let id = "";
+    act(() => {
+      id = result.current.addGesture(name, "");
+      result.current.startRecording(id);
+    });
+    countdown();
+    let now = 100000 * (result.current.gestures.length + 1);
+    for (let i = 0; i < SAMPLES_PER_RECORDING; i++)
+      act(() => result.current.onHands([feat(observe(t))], (now += 100), builtIn ? [builtIn] : []));
+    return id;
+  }
+
+  it("lets a confident built-in gesture win when the taught one never looked like it", () => {
+    const { result } = renderHook(() => useCustomGestures());
+    const niners = template();
+    const spock = template();
+    teach(result, "Go Niners!", niners, "None");
+    teach(result, "Spock", spock, "Open_Palm");
+    expect(result.current.gestures[0].samples[0].b).toBe("None");
+
+    // A thumbs up close to Go Niners: MediaPipe is sure it is Thumb_Up, so no taught match
+    expect(result.current.classify(feat(observe(niners)), "Thumb_Up")).toBeNull();
+    // MediaPipe sees nothing it knows: the taught gesture is shown
+    expect(result.current.classify(feat(observe(niners)), "None")?.name).toBe("Go Niners!");
+    // Spock looked like an open palm to MediaPipe while it was taught, so it still wins
+    expect(result.current.classify(feat(observe(spock)), "Open_Palm")?.name).toBe("Spock");
+  });
+
+  it("keeps the old behaviour for gestures recorded without built-in labels", () => {
+    const { result } = renderHook(() => useCustomGestures());
+    const t = template();
+    teach(result, "Old", t);
+    expect(result.current.classify(feat(observe(t)), "Thumb_Up")?.name).toBe("Old");
+  });
+
+  it("saves gestures to a file and loads them back, replacing ones with the same name", () => {
+    const { result } = renderHook(() => useCustomGestures());
+    const t = template();
+    teach(result, "Spock", t, "Open_Palm");
+    act(() => result.current.updateGesture(result.current.gestures[0].id, { emoji: "🖖" }));
+    const file = result.current.exportGestures();
+    expect(JSON.parse(file)).toMatchObject({ format: "gesture-play/gestures", version: 1 });
+
+    act(() => result.current.clearAll());
+    expect(result.current.gestures).toHaveLength(0);
+    act(() => void expect(result.current.importGestures(file)).toEqual({ imported: 1 }));
+    expect(result.current.gestures[0]).toMatchObject({ name: "Spock", emoji: "🖖" });
+    expect(result.current.gestures[0].samples).toHaveLength(SAMPLES_PER_RECORDING);
+    expect(result.current.classify(feat(observe(t)), "Open_Palm")?.name).toBe("Spock");
+
+    // Loading it again replaces instead of duplicating
+    act(() => void result.current.importGestures(file));
+    expect(result.current.gestures).toHaveLength(1);
+  });
+
+  it("rejects files that are not gesture files", () => {
+    const { result } = renderHook(() => useCustomGestures());
+    expect(() => result.current.importGestures("not json")).toThrow(/not valid JSON/);
+    expect(() => result.current.importGestures('{"gestures":[{"id":"x","name":"Bad","emoji":"","samples":[{"f":[1,2],"s":0}]}]}')).toThrow(
+      /No gestures/,
+    );
+    expect(result.current.gestures).toHaveLength(0);
+  });
+
   it("ignores corrupted storage", () => {
     localStorage.setItem(STORAGE_KEY, "{not json");
     const { result } = renderHook(() => useCustomGestures());
     expect(result.current.gestures).toEqual([]);
+  });
+});
+
+// ---------- history ----------
+describe("history gate", () => {
+  it("skips shapes the hand only passes through, and logs a held gesture once", () => {
+    const gate = createHistoryGate(300, 1500);
+    const log: string[] = [];
+    const frames: [string, number][] = [
+      ["Open_Palm", 0], ["Open_Palm", 100], // palm for 0.1 s on the way into Spock
+      ["spock", 150], ["spock", 300], ["spock", 460], ["spock", 600], ["spock", 900],
+    ];
+    for (const [k, t] of frames) if (gate(k, t)) log.push(k);
+    expect(log).toEqual(["spock"]);
+  });
+
+  it("logs a held gesture again after the repeat interval, and again after the hand leaves", () => {
+    const gate = createHistoryGate(300, 1500);
+    let n = 0;
+    for (let t = 0; t <= 2000; t += 50) if (gate("Thumb_Up", t)) n++;
+    expect(n).toBe(2); // at 300 ms and 1800 ms
+    // A one-frame tracking dropout is not a new gesture
+    expect(gate("", 2050)).toBe(false);
+    expect(gate("Thumb_Up", 2100)).toBe(false);
+    expect(gate("Thumb_Up", 2450)).toBe(false);
+    // Hand gone for half a second, then back: logged again once held
+    for (let t = 2500; t <= 3000; t += 50) gate("", t);
+    expect(gate("Thumb_Up", 3050)).toBe(false);
+    expect(gate("Thumb_Up", 3400)).toBe(true);
   });
 });

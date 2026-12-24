@@ -1,17 +1,51 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { useCustomGestures } from "@/hooks/useCustomGestures";
-import { SAMPLES_PER_RECORDING } from "@/hooks/useCustomGestures";
+import { builtInShares, lookalikeBuiltIn, MIN_LABELED, SAMPLES_PER_RECORDING } from "@/hooks/useCustomGestures";
 import { EmojiPicker } from "@/components/EmojiPicker";
-import { FALLBACK_EMOJI } from "@/lib/gestureInfo";
+import { BUILT_IN_EMOJI, FALLBACK_EMOJI } from "@/lib/gestureInfo";
 
 type Trainer = ReturnType<typeof useCustomGestures>;
 
 const MAX_NAME = 20;
 
 export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCameraOn: boolean }) {
-  const { gestures, recording, evaluation, addGesture, updateGesture, deleteGesture, clearAll, startRecording, cancelRecording } = trainer;
+  const { gestures, recording, evaluation, addGesture, updateGesture, deleteGesture, exportGestures, importGestures, clearAll, startRecording, cancelRecording } = trainer;
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState(FALLBACK_EMOJI);
+  const [fileMessage, setFileMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const download = () => {
+    const blob = new Blob([exportGestures()], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gestures-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setFileMessage({ text: `Saved ${gestures.length} gesture${gestures.length === 1 ? "" : "s"} to a file.` });
+  };
+
+  const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const { imported } = importGestures(await file.text());
+      setFileMessage({ text: `Loaded ${imported} gesture${imported === 1 ? "" : "s"} from ${file.name}.` });
+    } catch (err) {
+      setFileMessage({ text: (err as Error).message, error: true });
+    }
+  };
+
+  const hintFor = (g: (typeof gestures)[number]) => {
+    if (g.samples.length === 0) return " · not recorded yet";
+    if (builtInShares(g).total < MIN_LABELED) return " · record once more so built-in gestures don't get mixed up with it";
+    const look = lookalikeBuiltIn(g);
+    if (look && look.share >= 0.5)
+      return ` · looks like ${BUILT_IN_EMOJI[look.gesture] ?? ""} ${look.gesture.replace(/_/g, " ")} to the built-in model`;
+    return "";
+  };
 
   const busy = recording.phase !== "idle";
   const trimmed = name.trim();
@@ -115,7 +149,7 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-mono font-semibold truncate">{g.name}</p>
                 <p className="text-[10px] font-mono text-muted-foreground">
-                  {g.samples.length} samples{g.samples.length === 0 ? " · not recorded yet" : ""}
+                  {g.samples.length} samples{hintFor(g)}
                 </p>
               </div>
               <button
@@ -167,14 +201,36 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
         </p>
       )}
 
-      <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-        <span>Saved only in this browser. Only hand-point numbers are stored, never images.</span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-muted-foreground">
+        <span className="flex-1 min-w-[200px]">
+          Saved in this browser. Save to a file to keep a backup or move them to another device. Only hand-point numbers are
+          stored, never images.
+        </span>
+        {gestures.length > 0 && (
+          <button onClick={download} className="text-primary hover:underline">
+            Save to file
+          </button>
+        )}
+        <button onClick={() => fileRef.current?.click()} disabled={busy} className="text-primary hover:underline disabled:opacity-40">
+          Load file
+        </button>
+        <input ref={fileRef} type="file" accept="application/json,.json" onChange={upload} className="hidden" aria-label="Gesture file to load" />
         {gestures.length > 0 && !busy && (
-          <button onClick={clearAll} className="hover:text-destructive">
+          <button
+            onClick={() => {
+              if (window.confirm("Delete all taught gestures from this browser? Files you saved are kept.")) clearAll();
+            }}
+            className="hover:text-destructive"
+          >
             Clear all
           </button>
         )}
       </div>
+      {fileMessage && (
+        <p role="status" className={`text-[10px] font-mono ${fileMessage.error ? "text-destructive" : "text-primary"}`}>
+          {fileMessage.text}
+        </p>
+      )}
     </div>
   );
 }

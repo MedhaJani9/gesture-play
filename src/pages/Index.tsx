@@ -4,8 +4,11 @@ import { GestureDisplay } from "@/components/GestureDisplay";
 import { GestureHistory } from "@/components/GestureHistory";
 import { ModeToggle } from "@/components/ModeToggle";
 import { RockPaperScissors } from "@/components/RockPaperScissors";
+import { GestureTrainer } from "@/components/GestureTrainer";
+import { useCustomGestures } from "@/hooks/useCustomGestures";
 
 const Index = () => {
+  const trainer = useCustomGestures();
   const {
     videoRef,
     canvasRef,
@@ -18,7 +21,7 @@ const Index = () => {
     isCameraOn,
     toggleCamera,
     clearHistory,
-  } = useGestureRecognizer();
+  } = useGestureRecognizer({ classify: trainer.classify, onHands: trainer.onHands });
 
   return (
     <div className="min-h-screen bg-background p-4 md:p-6">
@@ -77,6 +80,9 @@ const Index = () => {
             currentGestures={currentGestures}
             isCameraOn={isCameraOn}
           />
+
+          {/* Teach your own gestures */}
+          <GestureTrainer trainer={trainer} isCameraOn={isCameraOn} />
         </div>
 
         {/* Right: History Panel */}

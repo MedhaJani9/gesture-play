@@ -1,16 +1,36 @@
 import { useRef, useState, useCallback, useEffect } from "react";
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
+import { handFeatures } from "@/lib/handFeatures";
 
 export type GestureMode = "recognition" | "landmarks";
 
+export interface CustomMatch {
+  name: string;
+  emoji: string;
+  confidence: number;
+}
+
 export interface GestureResult {
+  /** MediaPipe's built-in gesture ("None" if it saw a hand but no built-in gesture). */
   gesture: string;
   confidence: number;
   timestamp: number;
   handedness: string;
+  /** A gesture the user taught, if this hand matches one. */
+  custom?: CustomMatch;
 }
 
-export function useGestureRecognizer() {
+export interface RecognizerHooks {
+  /** Classify a hand's pose descriptor against the user's taught gestures. */
+  classify?: (features: number[]) => { name: string; emoji: string; confidence: number } | null;
+  /** Receives the pose descriptors of all hands in each frame (used for recording). */
+  onHands?: (hands: number[][], now: number) => void;
+}
+
+/** Display name for a recognized hand: the taught gesture if any, else the built-in one. */
+export const gestureLabel = (g: GestureResult) => g.custom?.name ?? g.gesture.replace(/_/g, " ");
+
+export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentGestures, setCurrentGestures] = useState<GestureResult[]>([]);
@@ -25,6 +45,11 @@ export function useGestureRecognizer() {
   const streamRef = useRef<MediaStream | null>(null);
   const lastGestureRef = useRef<string>("");
   const lastGestureTimeRef = useRef<number>(0);
+  // Refs so the running frame loop always sees the latest values
+  const modeRef = useRef<GestureMode>(mode);
+  modeRef.current = mode;
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
 
   const initRecognizer = useCallback(async () => {
     try {
@@ -104,7 +129,7 @@ export function useGestureRecognizer() {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    if (mode === "landmarks" && results.landmarks) {
+    if (modeRef.current === "landmarks" && results.landmarks) {
       const drawingUtils = new DrawingUtils(ctx);
       for (const landmarks of results.landmarks) {
         drawingUtils.drawConnectors(landmarks, GestureRecognizer.HAND_CONNECTIONS, {
@@ -120,26 +145,34 @@ export function useGestureRecognizer() {
     }
 
     const gestures: GestureResult[] = [];
+    const handFeatureList: number[][] = [];
+    const { classify, onHands } = hooksRef.current;
     if (results.gestures && results.gestures.length > 0) {
       for (let i = 0; i < results.gestures.length; i++) {
         const gesture = results.gestures[i][0];
         const handedness = results.handednesses?.[i]?.[0]?.displayName || "Unknown";
-        if (gesture.categoryName !== "None") {
+        const world = results.worldLandmarks?.[i];
+        const features = world?.length === 21 ? handFeatures(world, handedness) : null;
+        if (features) handFeatureList.push(features);
+        const match = features && classify ? classify(features) : null;
+        if (gesture.categoryName !== "None" || match) {
           gestures.push({
             gesture: gesture.categoryName,
             confidence: gesture.score,
             timestamp: Date.now(),
             handedness,
+            ...(match ? { custom: { name: match.name, emoji: match.emoji, confidence: match.confidence } } : {}),
           });
         }
       }
     }
+    onHands?.(handFeatureList, now);
 
     setCurrentGestures(gestures);
 
     // Add to history (debounce same gesture)
     if (gestures.length > 0) {
-      const key = gestures.map((g) => g.gesture).join(",");
+      const key = gestures.map(gestureLabel).join(",");
       const timeSince = Date.now() - lastGestureTimeRef.current;
       if (key !== lastGestureRef.current || timeSince > 1500) {
         lastGestureRef.current = key;
@@ -149,7 +182,7 @@ export function useGestureRecognizer() {
     }
 
     animFrameRef.current = requestAnimationFrame(detect);
-  }, [mode]);
+  }, []);
 
   const startDetection = useCallback(() => {
     cancelAnimationFrame(animFrameRef.current);

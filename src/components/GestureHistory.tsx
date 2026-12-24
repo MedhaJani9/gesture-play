@@ -1,4 +1,4 @@
-import type { GestureResult } from "@/hooks/useGestureRecognizer";
+import { gestureLabel, type GestureResult } from "@/hooks/useGestureRecognizer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 const gestureEmoji: Record<string, string> = {
@@ -52,13 +52,13 @@ export function GestureHistory({
                 key={`${g.timestamp}-${i}`}
                 className="flex items-center gap-3 px-3 py-2 rounded-md bg-secondary/50 hover:bg-secondary transition-colors"
               >
-                <span className="text-lg">{gestureEmoji[g.gesture] || "🤚"}</span>
+                <span className="text-lg">{g.custom?.emoji ?? gestureEmoji[g.gesture] ?? "🤚"}</span>
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-medium text-foreground truncate">
-                    {g.gesture.replace(/_/g, " ")}
+                    {gestureLabel(g)}
                   </p>
                   <p className="text-[10px] text-muted-foreground">
-                    {g.handedness} · {(g.confidence * 100).toFixed(0)}%
+                    {g.handedness} · {((g.custom?.confidence ?? g.confidence) * 100).toFixed(0)}%{g.custom ? " · taught" : ""}
                   </p>
                 </div>
                 <span className="text-[10px] text-muted-foreground whitespace-nowrap">

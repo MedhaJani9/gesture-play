@@ -1,15 +1,17 @@
 import { useState } from "react";
 import type { useCustomGestures } from "@/hooks/useCustomGestures";
 import { SAMPLES_PER_RECORDING } from "@/hooks/useCustomGestures";
+import { EmojiPicker } from "@/components/EmojiPicker";
+import { FALLBACK_EMOJI } from "@/lib/gestureInfo";
 
 type Trainer = ReturnType<typeof useCustomGestures>;
 
 const MAX_NAME = 20;
 
 export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCameraOn: boolean }) {
-  const { gestures, recording, evaluation, addGesture, deleteGesture, clearAll, startRecording, cancelRecording } = trainer;
+  const { gestures, recording, evaluation, addGesture, updateGesture, deleteGesture, clearAll, startRecording, cancelRecording } = trainer;
   const [name, setName] = useState("");
-  const [emoji, setEmoji] = useState("");
+  const [emoji, setEmoji] = useState(FALLBACK_EMOJI);
 
   const busy = recording.phase !== "idle";
   const trimmed = name.trim();
@@ -24,7 +26,7 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
     const id = addGesture(trimmed, emoji);
     startRecording(id);
     setName("");
-    setEmoji("");
+    setEmoji(FALLBACK_EMOJI);
   };
 
   return (
@@ -49,17 +51,7 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
           disabled={busy}
           className="flex-1 min-w-[140px] px-3 py-2 rounded-lg bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
         />
-        <label className="sr-only" htmlFor="gesture-emoji">
-          Emoji (optional)
-        </label>
-        <input
-          id="gesture-emoji"
-          value={emoji}
-          onChange={(e) => setEmoji([...e.target.value].slice(0, 2).join(""))}
-          placeholder="🖖"
-          disabled={busy}
-          className="w-14 px-2 py-2 rounded-lg bg-secondary/50 border border-border text-center text-sm focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
-        />
+        <EmojiPicker value={emoji} onChange={setEmoji} label="Choose an emoji for the new gesture" disabled={busy} className="w-12 py-1.5 text-lg" />
         <button
           type="submit"
           disabled={!canAdd}
@@ -114,7 +106,12 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
         <ul className="space-y-2">
           {gestures.map((g) => (
             <li key={g.id} className="flex items-center gap-3 rounded-lg bg-secondary/30 border border-border px-3 py-2">
-              <span className="text-2xl">{g.emoji}</span>
+              <EmojiPicker
+                value={g.emoji}
+                onChange={(e) => updateGesture(g.id, { emoji: e })}
+                label={`Change emoji for ${g.name}`}
+                className="w-10 h-10 text-2xl"
+              />
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-mono font-semibold truncate">{g.name}</p>
                 <p className="text-[10px] font-mono text-muted-foreground">
@@ -137,6 +134,9 @@ export function GestureTrainer({ trainer, isCameraOn }: { trainer: Trainer; isCa
               </button>
             </li>
           ))}
+          <li className="text-[10px] font-mono text-muted-foreground">
+            Tap an emoji to change it. The live view and history update too.
+          </li>
         </ul>
       )}
 

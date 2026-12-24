@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { useGestureRecognizer } from "@/hooks/useGestureRecognizer";
+import type { GestureLookup } from "@/lib/gestureInfo";
 import { WebcamView } from "@/components/WebcamView";
 import { GestureDisplay } from "@/components/GestureDisplay";
 import { GestureHistory } from "@/components/GestureHistory";
@@ -9,6 +11,10 @@ import { useCustomGestures } from "@/hooks/useCustomGestures";
 
 const Index = () => {
   const trainer = useCustomGestures();
+  const lookup: GestureLookup = useMemo(
+    () => new Map(trainer.gestures.map((g) => [g.id, { name: g.name, emoji: g.emoji }])),
+    [trainer.gestures],
+  );
   const {
     videoRef,
     canvasRef,
@@ -72,7 +78,7 @@ const Index = () => {
 
           {/* Current Gesture Panel */}
           <div className="rounded-lg bg-card neon-border p-6 min-h-[120px] flex items-center justify-center">
-            <GestureDisplay gestures={currentGestures} />
+            <GestureDisplay gestures={currentGestures} lookup={lookup} />
           </div>
 
           {/* Rock Paper Scissors Game */}
@@ -87,7 +93,7 @@ const Index = () => {
 
         {/* Right: History Panel */}
         <div className="rounded-lg bg-card neon-border h-[calc(100vh-180px)] lg:h-auto lg:max-h-[calc(100vh-180px)]">
-          <GestureHistory history={history} onClear={clearHistory} />
+          <GestureHistory history={history} onClear={clearHistory} lookup={lookup} />
         </div>
       </main>
 

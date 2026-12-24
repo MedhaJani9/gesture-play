@@ -66,12 +66,12 @@ export function useCustomGestures() {
 
   /** Classify one hand's pose descriptor. Returns null when no custom gesture matches. */
   const classify = useCallback(
-    (features: number[]): (Prediction & { name: string; emoji: string }) | null => {
+    (features: number[]): (Prediction & { id: string; name: string; emoji: string }) | null => {
       if (!classifier) return null;
       const p = classifier.predict(features);
       if (!p) return null;
       const g = gestures.find((x) => x.id === p.label);
-      return g ? { ...p, name: g.name, emoji: g.emoji } : null;
+      return g ? { ...p, id: g.id, name: g.name, emoji: g.emoji } : null;
     },
     [classifier, gestures],
   );
@@ -80,6 +80,21 @@ export function useCustomGestures() {
     const id = `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     setGestures((gs) => [...gs, { id, name: name.trim(), emoji: emoji.trim() || "🤚", samples: [] }]);
     return id;
+  }, []);
+
+  /** Rename a gesture or change its emoji. History and the live view pick this up by id. */
+  const updateGesture = useCallback((id: string, changes: { name?: string; emoji?: string }) => {
+    setGestures((gs) =>
+      gs.map((g) =>
+        g.id !== id
+          ? g
+          : {
+              ...g,
+              ...(changes.name?.trim() ? { name: changes.name.trim() } : {}),
+              ...(changes.emoji?.trim() ? { emoji: changes.emoji.trim() } : {}),
+            },
+      ),
+    );
   }, []);
 
   const deleteGesture = useCallback((id: string) => {
@@ -144,6 +159,7 @@ export function useCustomGestures() {
     evaluation,
     classify,
     addGesture,
+    updateGesture,
     deleteGesture,
     clearAll,
     startRecording,

@@ -5,6 +5,8 @@ import { handFeatures } from "@/lib/handFeatures";
 export type GestureMode = "recognition" | "landmarks";
 
 export interface CustomMatch {
+  /** Id of the taught gesture, used to show its current name and emoji. */
+  id: string;
   name: string;
   emoji: string;
   confidence: number;
@@ -22,13 +24,10 @@ export interface GestureResult {
 
 export interface RecognizerHooks {
   /** Classify a hand's pose descriptor against the user's taught gestures. */
-  classify?: (features: number[]) => { name: string; emoji: string; confidence: number } | null;
+  classify?: (features: number[]) => CustomMatch | null;
   /** Receives the pose descriptors of all hands in each frame (used for recording). */
   onHands?: (hands: number[][], now: number) => void;
 }
-
-/** Display name for a recognized hand: the taught gesture if any, else the built-in one. */
-export const gestureLabel = (g: GestureResult) => g.custom?.name ?? g.gesture.replace(/_/g, " ");
 
 export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
   const [isLoading, setIsLoading] = useState(true);
@@ -161,7 +160,7 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
             confidence: gesture.score,
             timestamp: Date.now(),
             handedness,
-            ...(match ? { custom: { name: match.name, emoji: match.emoji, confidence: match.confidence } } : {}),
+            ...(match ? { custom: { id: match.id, name: match.name, emoji: match.emoji, confidence: match.confidence } } : {}),
           });
         }
       }
@@ -172,7 +171,7 @@ export function useGestureRecognizer(hooks: RecognizerHooks = {}) {
 
     // Add to history (debounce same gesture)
     if (gestures.length > 0) {
-      const key = gestures.map(gestureLabel).join(",");
+      const key = gestures.map((g) => g.custom?.id ?? g.gesture).join(",");
       const timeSince = Date.now() - lastGestureTimeRef.current;
       if (key !== lastGestureRef.current || timeSince > 1500) {
         lastGestureRef.current = key;

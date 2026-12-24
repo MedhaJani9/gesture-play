@@ -1,16 +1,13 @@
-import { gestureLabel, type GestureResult } from "@/hooks/useGestureRecognizer";
+import type { GestureResult } from "@/hooks/useGestureRecognizer";
+import { describeGesture, type GestureLookup } from "@/lib/gestureInfo";
 
-const gestureEmoji: Record<string, string> = {
-  "Closed_Fist": "✊",
-  "Open_Palm": "🖐️",
-  "Pointing_Up": "☝️",
-  "Thumb_Down": "👎",
-  "Thumb_Up": "👍",
-  "Victory": "✌️",
-  "ILoveYou": "🤟",
-};
-
-export function GestureDisplay({ gestures }: { gestures: GestureResult[] }) {
+export function GestureDisplay({
+  gestures,
+  lookup,
+}: {
+  gestures: GestureResult[];
+  lookup?: GestureLookup;
+}) {
   if (gestures.length === 0) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -23,19 +20,24 @@ export function GestureDisplay({ gestures }: { gestures: GestureResult[] }) {
 
   return (
     <div className="flex flex-col items-center gap-3">
-      {gestures.map((g, i) => (
-        <div key={i} className="flex flex-col items-center gap-1">
-          <span className="text-5xl">{g.custom?.emoji ?? gestureEmoji[g.gesture] ?? "🤚"}</span>
-          <span className="text-primary font-display text-lg font-bold neon-text">
-            {gestureLabel(g)}
-          </span>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>{g.handedness}</span>
-            <span>·</span>
-            <span>{((g.custom?.confidence ?? g.confidence) * 100).toFixed(0)}%{g.custom ? " · taught" : ""}</span>
+      {gestures.map((g, i) => {
+        const d = describeGesture(g, lookup);
+        return (
+          <div key={i} className="flex flex-col items-center gap-1">
+            <span className="text-5xl">{d.emoji}</span>
+            <span className="text-primary font-display text-lg font-bold neon-text">
+              {d.name}
+            </span>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>{g.handedness}</span>
+              <span>·</span>
+              <span>
+                {(d.confidence * 100).toFixed(0)}%{d.taught ? " · taught" : ""}
+              </span>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

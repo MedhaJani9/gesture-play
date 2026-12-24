@@ -164,7 +164,7 @@ describe("useCustomGestures", () => {
 
     // Persisted, and recognized
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)[0].name).toBe("Spock");
-    expect(result.current.classify(feat(observe(t)))?.name).toBe("Spock");
+    expect(result.current.classify(feat(observe(t)))).toMatchObject({ id, name: "Spock", emoji: "🖖" });
     expect(result.current.classify(feat(observe(template())))).toBeNull();
 
     // Reloading the page restores it
@@ -186,6 +186,28 @@ describe("useCustomGestures", () => {
     }
     const sessions = new Set(result.current.gestures[0].samples.map((s) => s.s));
     expect([...sessions].sort()).toEqual([0, 1]);
+  });
+
+  it("changes a gesture's emoji, saves it, and ignores blank edits", () => {
+    const t = template();
+    const { result } = renderHook(() => useCustomGestures());
+    let id = "";
+    act(() => {
+      id = result.current.addGesture("Spock", "");
+      result.current.startRecording(id);
+    });
+    countdown();
+    let now = 0;
+    for (let i = 0; i < SAMPLES_PER_RECORDING; i++) act(() => result.current.onHands([feat(observe(t))], (now += 100)));
+
+    act(() => result.current.updateGesture(id, { emoji: "🖖" }));
+    expect(result.current.gestures[0]).toMatchObject({ name: "Spock", emoji: "🖖" });
+    expect(result.current.gestures[0].samples).toHaveLength(SAMPLES_PER_RECORDING);
+    expect(result.current.classify(feat(observe(t)))?.emoji).toBe("🖖");
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)[0].emoji).toBe("🖖");
+
+    act(() => result.current.updateGesture(id, { emoji: "  ", name: "" }));
+    expect(result.current.gestures[0]).toMatchObject({ name: "Spock", emoji: "🖖" });
   });
 
   it("ignores corrupted storage", () => {

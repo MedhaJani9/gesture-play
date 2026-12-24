@@ -25,7 +25,10 @@ function playAndCountDown() {
 
 describe("Rock Paper Scissors round flow", () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it("waits indefinitely for a move instead of getting stuck", () => {
     setup();
@@ -37,6 +40,7 @@ describe("Rock Paper Scissors round flow", () => {
   });
 
   it("locks the move only after it is held steadily", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0); // computer always plays rock
     const { update } = setup();
     playAndCountDown();
     update(hand("Closed_Fist"));
@@ -47,7 +51,8 @@ describe("Rock Paper Scissors round flow", () => {
     expect(screen.getByText("SHOW YOUR MOVE!")).toBeInTheDocument();
     advance(250);
     expect(screen.getByText("PAPER")).toBeInTheDocument(); // player's locked move
-    expect(screen.getByText(/YOU WIN!|YOU LOSE|DRAW/)).toBeInTheDocument();
+    expect(screen.getByText("ROCK")).toBeInTheDocument(); // computer's move
+    expect(screen.getByText("YOU WIN!")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AGAIN" })).toBeInTheDocument();
     expect(screen.getByText("R1")).toBeInTheDocument();
   });

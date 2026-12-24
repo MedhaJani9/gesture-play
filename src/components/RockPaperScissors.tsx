@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import type { GestureResult } from "@/hooks/useGestureRecognizer";
 
 type Move = "rock" | "paper" | "scissors" | null;
@@ -45,6 +45,11 @@ const RESULT_CONFIG: Record<string, { label: string; class: string }> = {
   draw: { label: "DRAW", class: "text-accent" },
 };
 
+/** How long a gesture must be held steadily before it counts as the player's move. */
+const HOLD_MS = 500;
+
+type Phase = "idle" | "countdown" | "waiting" | "result";
+
 export function RockPaperScissors({
   currentGestures,
   isCameraOn,
@@ -52,14 +57,13 @@ export function RockPaperScissors({
   currentGestures: GestureResult[];
   isCameraOn: boolean;
 }) {
-  const [phase, setPhase] = useState<"idle" | "countdown" | "result">("idle");
+  const [phase, setPhase] = useState<Phase>("idle");
   const [countdown, setCountdown] = useState(3);
   const [playerMove, setPlayerMove] = useState<Move>(null);
   const [computerMove, setComputerMove] = useState<Move>(null);
   const [result, setResult] = useState<GameResult>(null);
   const [score, setScore] = useState({ player: 0, computer: 0 });
   const [round, setRound] = useState(0);
-  const lockedMoveRef = useRef<Move>(null);
 
   // Detect current gesture as a move
   const detectedMove: Move =
@@ -67,51 +71,68 @@ export function RockPaperScissors({
       ? GESTURE_TO_MOVE[currentGestures[0].gesture] || null
       : null;
 
-  const startRound = useCallback(() => {
-    setPhase("countdown");
-    setCountdown(3);
+  const clearBoard = useCallback(() => {
     setPlayerMove(null);
     setComputerMove(null);
     setResult(null);
-    lockedMoveRef.current = null;
   }, []);
 
-  // Countdown timer
+  const startRound = useCallback(() => {
+    clearBoard();
+    setCountdown(3);
+    setPhase("countdown");
+  }, [clearBoard]);
+
+  /** Stop the current round without scoring it. */
+  const cancelRound = useCallback(() => {
+    clearBoard();
+    setPhase("idle");
+  }, [clearBoard]);
+
+  const resolveRound = useCallback((move: Exclude<Move, null>) => {
+    const cpu = getComputerMove();
+    const res = getResult(move, cpu);
+    setPlayerMove(move);
+    setComputerMove(cpu);
+    setResult(res);
+    setPhase("result");
+    setRound((r) => r + 1);
+    if (res === "win") setScore((s) => ({ ...s, player: s.player + 1 }));
+    if (res === "lose") setScore((s) => ({ ...s, computer: s.computer + 1 }));
+  }, []);
+
+  // 3-2-1 countdown, then wait for the player's move (however long it takes)
   useEffect(() => {
     if (phase !== "countdown") return;
     if (countdown <= 0) {
-      // Lock whatever gesture is showing
-      const move = lockedMoveRef.current || detectedMove;
-      const cpu = getComputerMove();
-      setPlayerMove(move);
-      setComputerMove(cpu);
-      const res = getResult(move, cpu);
-      setResult(res);
-      setPhase("result");
-      setRound((r) => r + 1);
-      if (res === "win") setScore((s) => ({ ...s, player: s.player + 1 }));
-      if (res === "lose") setScore((s) => ({ ...s, computer: s.computer + 1 }));
+      setPhase("waiting");
       return;
     }
     const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
     return () => clearTimeout(timer);
-  }, [phase, countdown, detectedMove]);
+  }, [phase, countdown]);
 
-  // Track gesture during countdown
+  // Lock in a move once the same gesture has been held steadily for HOLD_MS.
+  // A change of gesture (or losing the hand) restarts the hold.
   useEffect(() => {
-    if (phase === "countdown" && detectedMove) {
-      lockedMoveRef.current = detectedMove;
-    }
-  }, [phase, detectedMove]);
+    if (phase !== "waiting" || !detectedMove) return;
+    const timer = setTimeout(() => resolveRound(detectedMove), HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [phase, detectedMove, resolveRound]);
+
+  // Turning the camera off mid-round returns to the start instead of hanging.
+  useEffect(() => {
+    if (!isCameraOn && (phase === "countdown" || phase === "waiting")) cancelRound();
+  }, [isCameraOn, phase, cancelRound]);
 
   const resetGame = useCallback(() => {
+    clearBoard();
     setPhase("idle");
     setScore({ player: 0, computer: 0 });
     setRound(0);
-    setPlayerMove(null);
-    setComputerMove(null);
-    setResult(null);
-  }, []);
+  }, [clearBoard]);
+
+  const inRound = phase === "countdown" || phase === "waiting";
 
   return (
     <div className="rounded-lg bg-card neon-border p-5 space-y-4">
@@ -140,8 +161,8 @@ export function RockPaperScissors({
           <div className="w-20 h-20 rounded-lg bg-secondary/50 flex items-center justify-center border border-border">
             {phase === "result" && playerMove ? (
               <span className="text-4xl">{MOVE_EMOJI[playerMove]}</span>
-            ) : phase === "countdown" && detectedMove ? (
-              <span className="text-4xl opacity-60">
+            ) : inRound && detectedMove ? (
+              <span className={`text-4xl ${phase === "waiting" ? "animate-pulse-neon" : "opacity-60"}`}>
                 {MOVE_EMOJI[detectedMove]}
               </span>
             ) : (
@@ -172,9 +193,27 @@ export function RockPaperScissors({
                 {countdown}
               </span>
               <span className="text-[10px] text-muted-foreground font-mono mt-1">
-                Show your move!
+                Get ready…
               </span>
             </div>
+          )}
+          {phase === "waiting" && (
+            <div className="flex flex-col items-center text-center max-w-[150px]">
+              <span className="text-base font-display font-bold neon-text animate-pulse-neon">
+                SHOW YOUR MOVE!
+              </span>
+              <span className="text-[10px] text-muted-foreground font-mono mt-1">
+                {detectedMove ? `Hold ${MOVE_LABEL[detectedMove]} steady…` : "Waiting for ✊ 🖐️ or ✌️"}
+              </span>
+            </div>
+          )}
+          {inRound && (
+            <button
+              onClick={cancelRound}
+              className="px-4 py-1.5 rounded-lg text-[10px] font-mono bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors"
+            >
+              CANCEL
+            </button>
           )}
           {phase === "result" && result && (
             <div className="flex flex-col items-center gap-2">
@@ -201,7 +240,7 @@ export function RockPaperScissors({
           <div className="w-20 h-20 rounded-lg bg-secondary/50 flex items-center justify-center border border-border">
             {phase === "result" && computerMove ? (
               <span className="text-4xl">{MOVE_EMOJI[computerMove]}</span>
-            ) : phase === "countdown" ? (
+            ) : inRound ? (
               <span className="text-2xl text-muted-foreground animate-pulse-neon">
                 🤖
               </span>
@@ -231,7 +270,7 @@ export function RockPaperScissors({
       )}
 
       {/* Reset */}
-      {round >= 2 && phase !== "countdown" && (
+      {round >= 1 && !inRound && (
         <div className="text-center">
           <button
             onClick={resetGame}
